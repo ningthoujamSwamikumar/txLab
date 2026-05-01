@@ -1,0 +1,324 @@
+ UI Spec
+
+  Keep the first version to 4 screens plus one modal. That is enough to feel like a product and not a toy.
+
+  1. Home / Incident Intake
+
+  Purpose:
+
+  - get from “I have a bad tx” to “I have an incident record”
+
+  Main elements:
+
+  - big tx signature input
+  - cluster selector: mainnet-beta, devnet, testnet
+  - optional note field: “swap failed during launch”
+  - submit button: Import Incident
+  - recent sample incidents below for demo mode
+
+  What user should understand:
+
+  - this is not a block explorer search bar
+  - this is the start of a debugging workflow
+
+  Layout:
+
+  - top hero:
+      - title: Replay a Solana incident
+      - subtitle: Paste a signature. Get a replayable incident bundle.
+  - center card:
+      - signature input
+      - cluster selector
+      - optional note
+      - submit
+  - lower area:
+      - Try a sample incident
+      - list of 2-3 canned tx signatures
+
+  Implementation:
+
+  - submit calls POST /api/incidents/import
+  - loading state:
+      - Fetching transaction
+      - Decoding instructions
+      - Building incident bundle
+
+  2. Incident Overview
+
+  Purpose:
+
+  - show the incident at a glance before deeper debugging
+
+  Main elements:
+
+  - top summary bar
+      - signature
+      - cluster
+      - slot
+      - block time
+      - final status
+      - fee
+      - compute units consumed if available
+  - root-cause hint card
+      - likely issue
+      - confidence
+      - evidence snippets
+  - touched programs card
+  - touched accounts card
+  - quick actions:
+      - Open Timeline
+      - View State Diff
+      - Replay Variants
+      - Export Bundle
+
+  What user should understand:
+
+  - what failed
+  - roughly where
+  - why TxLab thinks it failed
+
+  Layout:
+
+  - top sticky incident header
+  - left column:
+      - incident summary
+      - likely cause
+      - replay status
+  - right column:
+      - touched programs
+      - balance summary
+      - accounts summary
+
+  Implementation:
+
+  - populated from GET /api/incidents/:id
+  - likely cause comes from heuristic engine output:
+      - code
+      - title
+      - confidence
+      - evidence
+
+  3. Execution Timeline
+
+  Purpose:
+
+  - inspect instruction flow and CPI tree
+
+  Main elements:
+
+  - hierarchical instruction tree
+  - each node shows:
+      - instruction index like 1, 1.1, 1.2
+      - program label
+      - decoded instruction name if known
+      - status
+      - compute units if known
+  - expandable log panel per node
+  - raw instruction account list
+  - filter toggles:
+      - Only failed branch
+      - Only logs
+      - Show raw account keys
+
+  What user should understand:
+
+  - where execution entered
+  - where it branched
+  - where it broke
+
+  Layout:
+
+  - left rail:
+      - instruction tree
+  - right panel:
+      - selected node details
+      - logs
+      - raw data
+      - accounts used
+
+  Implementation:
+
+  - backend returns normalized timeline nodes:
+
+  type TimelineNode = {
+    id: string
+    path: string
+    depth: number
+    parentId?: string
+    programId: string
+    programLabel?: string
+    instructionName?: string
+    status: "success" | "error" | "unknown"
+    error?: { code?: string; message?: string }
+    computeUnits?: number
+    logs: string[]
+    accountKeys: string[]
+    rawData?: string
+  }
+
+  4. State Diff
+
+  Purpose:
+
+  - answer “what changed?”
+
+  Main elements:
+
+  - account list of touched accounts
+  - per-account diff viewer
+  - grouped sections:
+      - native SOL balance changes
+      - token balance changes
+      - account metadata changes
+      - decoded state field changes if available
+  - highlight:
+      - green added
+      - red removed
+      - yellow changed
+
+  What user should understand:
+
+  - which account mutated unexpectedly
+  - whether the failure happened before or after certain state transitions
+  - whether balances moved, ATA was missing, or state was partially updated
+
+  Layout:
+
+  - left sidebar:
+      - touched accounts
+      - filter: Only changed
+      - filter: Only token accounts
+  - main panel:
+      - selected account diff
+  - tabs:
+      - Balance
+      - Metadata
+      - Decoded State
+      - Raw
+
+  Implementation:
+
+  - start simple:
+      - balance diffs from tx meta
+      - token diffs from tx meta
+      - metadata from account fetch
+  - decoded state only when:
+      - known program decoder exists
+      - IDL available
+
+  Suggested diff shape:
+
+  type AccountDiff = {
+    pubkey: string
+    label?: string
+    owner?: string
+    executable?: boolean
+    lamports?: { before: number; after: number; delta: number }
+    tokens?: Array<{
+      mint: string
+      owner?: string
+      beforeUiAmount?: string
+      afterUiAmount?: string
+      deltaUiAmount?: string
+    }>
+    decodedFields?: Array<{
+      path: string
+      before: unknown
+      after: unknown
+    }>
+  }
+
+  5. Replay Variants
+
+  Purpose:
+
+  - test “what if this variable changed?”
+
+  Main elements:
+
+  - preset replay buttons:
+      - Fresh Blockhash
+      - Higher Compute Limit
+      - Higher Priority Fee
+      - Signer Validation Check
+      - ATA Presence Check
+  - compare result cards:
+      - original
+      - replayed
+  - delta output:
+      - status changed?
+      - error changed?
+      - logs changed?
+      - CU changed?
+
+  What user should understand:
+
+  - whether the issue is environmental, transaction-construction-related, or logic-related
+
+  Layout:
+
+  - top:
+      - original outcome summary
+  - middle:
+      - preset chips/buttons
+  - lower:
+      - side-by-side compare
+      - original vs replay variant
+
+  Implementation:
+
+  - call POST /api/incidents/:id/replays
+  - each replay creates a ReplayRun
+
+  Suggested replay result:
+
+  type ReplayRun = {
+    id: string
+    variant: "fresh_blockhash" | "higher_compute" | "higher_priority_fee" | "signer_check" | "ata_check"
+    status: "success" | "error"
+    error?: { code?: string; message?: string }
+    computeUnits?: number
+    logs: string[]
+    diffFromOriginal: {
+      statusChanged: boolean
+      errorChanged: boolean
+      computeUnitDelta?: number
+      addedLogLines?: string[]
+      removedLogLines?: string[]
+    }
+  }
+
+  6. Export Modal
+
+  Purpose:
+
+  - turn debugging into a shareable artifact
+
+  Main elements:
+
+  - export formats:
+      - Incident Bundle JSON
+      - Markdown Summary
+      - GitHub Issue Draft
+  - optional toggles:
+      - include raw logs
+      - include account snapshots
+      - include replay results
+
+  Implementation:
+
+  - GET /api/incidents/:id/export?format=json|md|github
+
+  ———
+
+  UI Flow
+
+  1. Home
+  2. Import incident
+  3. Incident overview
+  4. Drill into timeline
+  5. Open state diff
+  6. Run replay variant
+  7. Export bundle
+
+  That is the whole product loop.

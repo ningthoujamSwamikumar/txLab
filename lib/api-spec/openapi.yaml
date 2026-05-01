@@ -1,0 +1,600 @@
+openapi: 3.1.0
+info:
+  # Do not change the title, if the title changes, the import paths will be broken
+  title: Api
+  version: 0.1.0
+  description: TxLab — Solana incident replay workflow
+servers:
+  - url: /api
+    description: Base API path
+tags:
+  - name: health
+    description: Health operations
+  - name: incidents
+    description: Incident intake, retrieval, and export
+  - name: replays
+    description: Replay variants
+  - name: samples
+    description: Sample incidents and demo metadata
+paths:
+  /healthz:
+    get:
+      operationId: healthCheck
+      tags: [health]
+      summary: Health check
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+
+  /samples:
+    get:
+      operationId: listSamples
+      tags: [samples]
+      summary: List demo sample incidents (canned signatures)
+      responses:
+        "200":
+          description: Samples
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SampleIncident"
+
+  /stats:
+    get:
+      operationId: getStats
+      tags: [samples]
+      summary: Workspace stats — total incidents, replays, error breakdown
+      responses:
+        "200":
+          description: Stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceStats"
+
+  /incidents:
+    get:
+      operationId: listIncidents
+      tags: [incidents]
+      summary: Recent incidents
+      responses:
+        "200":
+          description: Incident summaries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/IncidentSummary"
+
+  /incidents/import:
+    post:
+      operationId: importIncident
+      tags: [incidents]
+      summary: Import an incident from a Solana transaction signature
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ImportIncidentRequest"
+      responses:
+        "200":
+          description: Imported
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IncidentSummary"
+        "400":
+          description: Invalid input
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: Transaction not found on cluster
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /incidents/{id}:
+    get:
+      operationId: getIncident
+      tags: [incidents]
+      summary: Full incident bundle — overview, timeline, diffs, root-cause hint
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Incident bundle
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IncidentBundle"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /incidents/{id}/replays:
+    get:
+      operationId: listReplays
+      tags: [replays]
+      summary: List replay runs for an incident
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Replay runs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ReplayRun"
+    post:
+      operationId: createReplay
+      tags: [replays]
+      summary: Run a replay variant
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateReplayRequest"
+      responses:
+        "200":
+          description: Replay result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReplayRun"
+        "404":
+          description: Incident not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /incidents/{id}/export:
+    get:
+      operationId: exportIncident
+      tags: [incidents]
+      summary: Export incident as JSON, Markdown, or GitHub issue draft
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: format
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [json, md, github]
+        - name: includeRawLogs
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: includeAccountSnapshots
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: includeReplays
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Export payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IncidentExport"
+
+components:
+  schemas:
+    HealthStatus:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+
+    ApiError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+        details:
+          type: string
+
+    Cluster:
+      type: string
+      enum: [mainnet-beta, devnet, testnet]
+
+    SampleIncident:
+      type: object
+      required: [signature, cluster, label, description]
+      properties:
+        signature:
+          type: string
+        cluster:
+          $ref: "#/components/schemas/Cluster"
+        label:
+          type: string
+        description:
+          type: string
+
+    WorkspaceStats:
+      type: object
+      required: [totalIncidents, totalReplays, errorBreakdown, topPrograms]
+      properties:
+        totalIncidents:
+          type: integer
+        totalReplays:
+          type: integer
+        errorBreakdown:
+          type: array
+          items:
+            type: object
+            required: [code, count]
+            properties:
+              code:
+                type: string
+              count:
+                type: integer
+        topPrograms:
+          type: array
+          items:
+            type: object
+            required: [programId, count]
+            properties:
+              programId:
+                type: string
+              label:
+                type: string
+              count:
+                type: integer
+
+    ImportIncidentRequest:
+      type: object
+      required: [signature, cluster]
+      properties:
+        signature:
+          type: string
+          minLength: 64
+        cluster:
+          $ref: "#/components/schemas/Cluster"
+        note:
+          type: string
+
+    IncidentStatus:
+      type: string
+      enum: [success, error, unknown]
+
+    IncidentSummary:
+      type: object
+      required: [id, signature, cluster, status, createdAt]
+      properties:
+        id:
+          type: string
+        signature:
+          type: string
+        cluster:
+          $ref: "#/components/schemas/Cluster"
+        slot:
+          type: integer
+        blockTime:
+          type: integer
+          nullable: true
+        status:
+          $ref: "#/components/schemas/IncidentStatus"
+        fee:
+          type: integer
+          nullable: true
+        computeUnitsConsumed:
+          type: integer
+          nullable: true
+        note:
+          type: string
+          nullable: true
+        errorSummary:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+
+    LikelyCause:
+      type: object
+      required: [code, title, confidence, evidence]
+      properties:
+        code:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        confidence:
+          type: number
+          format: float
+        evidence:
+          type: array
+          items:
+            type: string
+        suggestedVariant:
+          type: string
+
+    TouchedProgram:
+      type: object
+      required: [programId, instructionCount]
+      properties:
+        programId:
+          type: string
+        label:
+          type: string
+        instructionCount:
+          type: integer
+        failed:
+          type: boolean
+
+    AccountSummary:
+      type: object
+      required: [pubkey, isWritable, isSigner]
+      properties:
+        pubkey:
+          type: string
+        label:
+          type: string
+        isWritable:
+          type: boolean
+        isSigner:
+          type: boolean
+        owner:
+          type: string
+        lamportDelta:
+          type: integer
+        tokenChange:
+          type: string
+
+    TimelineError:
+      type: object
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+
+    TimelineNode:
+      type: object
+      required: [id, path, depth, programId, status, logs, accountKeys]
+      properties:
+        id:
+          type: string
+        path:
+          type: string
+        depth:
+          type: integer
+        parentId:
+          type: string
+        programId:
+          type: string
+        programLabel:
+          type: string
+        instructionName:
+          type: string
+        status:
+          type: string
+          enum: [success, error, unknown]
+        error:
+          $ref: "#/components/schemas/TimelineError"
+        computeUnits:
+          type: integer
+        logs:
+          type: array
+          items:
+            type: string
+        accountKeys:
+          type: array
+          items:
+            type: string
+        rawData:
+          type: string
+
+    TokenDiff:
+      type: object
+      required: [mint]
+      properties:
+        mint:
+          type: string
+        owner:
+          type: string
+        beforeUiAmount:
+          type: string
+        afterUiAmount:
+          type: string
+        deltaUiAmount:
+          type: string
+
+    LamportDiff:
+      type: object
+      required: [before, after, delta]
+      properties:
+        before:
+          type: integer
+        after:
+          type: integer
+        delta:
+          type: integer
+
+    DecodedField:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+        before:
+          type: string
+        after:
+          type: string
+
+    AccountDiff:
+      type: object
+      required: [pubkey]
+      properties:
+        pubkey:
+          type: string
+        label:
+          type: string
+        owner:
+          type: string
+        executable:
+          type: boolean
+        lamports:
+          $ref: "#/components/schemas/LamportDiff"
+        tokens:
+          type: array
+          items:
+            $ref: "#/components/schemas/TokenDiff"
+        decodedFields:
+          type: array
+          items:
+            $ref: "#/components/schemas/DecodedField"
+
+    IncidentBundle:
+      type: object
+      required:
+        - incident
+        - timeline
+        - diffs
+        - touchedPrograms
+        - touchedAccounts
+        - logs
+      properties:
+        incident:
+          $ref: "#/components/schemas/IncidentSummary"
+        likelyCause:
+          $ref: "#/components/schemas/LikelyCause"
+        timeline:
+          type: array
+          items:
+            $ref: "#/components/schemas/TimelineNode"
+        diffs:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccountDiff"
+        touchedPrograms:
+          type: array
+          items:
+            $ref: "#/components/schemas/TouchedProgram"
+        touchedAccounts:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccountSummary"
+        logs:
+          type: array
+          items:
+            type: string
+
+    ReplayVariant:
+      type: string
+      enum:
+        - fresh_blockhash
+        - higher_compute
+        - higher_priority_fee
+        - signer_check
+        - ata_check
+
+    CreateReplayRequest:
+      type: object
+      required: [variant]
+      properties:
+        variant:
+          $ref: "#/components/schemas/ReplayVariant"
+
+    ReplayDiff:
+      type: object
+      required: [statusChanged, errorChanged]
+      properties:
+        statusChanged:
+          type: boolean
+        errorChanged:
+          type: boolean
+        computeUnitDelta:
+          type: integer
+        addedLogLines:
+          type: array
+          items:
+            type: string
+        removedLogLines:
+          type: array
+          items:
+            type: string
+
+    ReplayRun:
+      type: object
+      required: [id, incidentId, variant, status, logs, diffFromOriginal, createdAt]
+      properties:
+        id:
+          type: string
+        incidentId:
+          type: string
+        variant:
+          $ref: "#/components/schemas/ReplayVariant"
+        status:
+          type: string
+          enum: [success, error]
+        error:
+          $ref: "#/components/schemas/TimelineError"
+        computeUnits:
+          type: integer
+        logs:
+          type: array
+          items:
+            type: string
+        diffFromOriginal:
+          $ref: "#/components/schemas/ReplayDiff"
+        createdAt:
+          type: string
+          format: date-time
+
+    IncidentExport:
+      type: object
+      required: [format, content, filename]
+      properties:
+        format:
+          type: string
+          enum: [json, md, github]
+        filename:
+          type: string
+        content:
+          type: string

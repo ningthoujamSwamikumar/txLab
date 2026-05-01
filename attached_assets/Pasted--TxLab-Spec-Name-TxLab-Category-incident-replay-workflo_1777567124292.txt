@@ -1,0 +1,399 @@
+ TxLab Spec
+
+  - Name: TxLab
+  - Category: incident replay workflow for Solana teams
+  - One-line pitch: Turn any failed or suspicious Solana transaction into a reproducible incident bundle with replay,
+    state diff, and shareable root-cause workflow.
+  - Positioning: not “another debugger,” but “the workflow from prod incident to reproducible engineering artifact” (se
+    er validates debugger demand; tokamai validates monitoring demand; txtx validates reproducible workflow demand) seer
+    (https://arena.colosseum.org/projects/explore/seer), tokamai (https://arena.colosseum.org/projects/explore/tokamai),
+    txtx (https://arena.colosseum.org/projects/explore/txtx).
+
+  Problem
+
+  Solana teams can already:
+
+  - inspect a transaction in explorers like Orb (Orb docs (https://www.helius.dev/docs/orb/explore-devnet))
+  - trace execution with tools like seer seer (https://arena.colosseum.org/projects/explore/seer)
+  - monitor errors with tools like tokamai tokamai (https://arena.colosseum.org/projects/explore/tokamai)
+
+  But the missing workflow is:
+
+  1. prod tx fails or behaves oddly
+  2. engineer captures the exact incident context
+  3. engineer replays it in a controlled environment
+  4. engineer sees what changed in state
+  5. engineer shares a deterministic repro with the team
+
+  That gap is supported by:
+
+  - Agave tracing work saying the TPU is a black box for tx failure diagnosis (Agave PR
+    (https://github.com/anza-xyz/agave/pull/2708))
+  - solana-program-test divergence issues showing reproducibility pain (Agave issue
+    (https://github.com/anza-xyz/agave/issues/4349))
+  - Solana ecosystem reporting that debugging/testing tooling is still an active area (Solana Foundation
+    (https://solana.com/news/2023-state-of-solana-developer-ecosystem))
+
+  Who It’s For
+
+  - protocol engineers
+  - Solana backend/app engineers
+  - auditors
+  - infra/devops teams
+  - security responders
+
+  Core Product Idea
+
+  Input:
+
+  - transaction signature
+  - optional wallet/program id
+  - optional incident notes
+
+  Output:
+
+  - normalized incident bundle
+  - replay result
+  - state diff
+  - root-cause hints
+  - exportable repro artifact
+
+  Feature Set
+
+  1. Incident Intake
+
+  - User pastes a tx signature.
+  - TxLab fetches:
+      - raw transaction
+      - meta
+      - logs
+      - inner instructions
+      - token/native balance changes
+      - writable/signer accounts
+      - slot, block time, status, CU usage
+  - Why this matters:
+      - this is the minimum bundle needed to stop “go find 6 tabs and 3 RPC calls.”
+  - How to implement:
+      - use getTransaction(signature, { maxSupportedTransactionVersion: 0/legacy as needed })
+      - normalize into internal JSON:
+          - message
+          - accountKeys
+          - instructions
+          - innerInstructions
+          - logMessages
+          - preBalances/postBalances
+          - preTokenBalances/postTokenBalances
+          - loadedAddresses
+          - computeUnitsConsumed if available
+
+  2. Instruction + CPI Timeline
+
+  - Show the transaction as a step-by-step execution tree.
+  - For each instruction:
+      - program id
+      - decoded instruction name if known
+      - accounts used
+      - nested CPI calls
+      - success/failure
+      - error surface
+  - Why this matters:
+      - engineers need “where did it break?” before they need fancy replay.
+  - How to implement:
+      - build a tree from outer instructions + innerInstructions
+      - add program label resolution from:
+          - known program registry
+          - IDLs if available
+          - explorer metadata fallback
+      - render as expandable tree in UI
+
+  3. State Diff Viewer
+
+  - Show “before vs after” for touched accounts.
+  - Prioritize:
+      - lamports delta
+      - token amount delta
+      - owner/executable/rent epoch
+      - decoded program account fields when known
+  - Why this matters:
+      - this is the clearest differentiator from generic log viewers.
+  - How to implement:
+      - for balance deltas, use tx meta directly
+      - for account data:
+          - fetch current account info
+          - for historical exact-state reconstruction, start with touched-account snapshots from transaction metadata
+            where available and supplement later with archival/indexed state
+      - if an IDL exists, decode account data into structured fields
+      - diff structured JSON recursively
+
+  4. Replay Bundle
+
+  - Produce a canonical export artifact for one incident.
+  - Bundle contents:
+      - original tx signature
+      - cluster + slot + timestamp
+      - all account keys
+      - raw instructions
+      - logs
+      - decoded summaries
+      - state diff
+      - labels/notes
+  - Why this matters:
+      - makes incidents portable across engineers, audits, GitHub issues.
+  - How to implement:
+      - define incident-bundle.json
+      - optional zip with:
+          - JSON
+          - markdown summary
+          - raw RPC payloads
+      - one-click export from UI/API
+
+  5. Replay / Resimulation
+
+  - Re-run the transaction or an approximated equivalent in a controlled environment.
+  - At MVP level, replay means:
+      - simulate with original instruction payloads
+      - inspect changed results under controlled variants
+  - Why this matters:
+      - this is where TxLab becomes more than an explorer.
+  - How to implement:
+      - start with simulateTransaction
+      - reconstruct a fresh transaction envelope using:
+          - original instructions
+          - fresh recent blockhash
+          - mock/owned fee payer for simulation
+      - if full signature reproduction is not possible, clearly label as:
+          - “semantic replay”
+          - not “bit-identical replay”
+  - Important nuance:
+      - exact historical replay is hard on Solana because account state changes and full historical state may not be
+        directly available from standard RPC
+      - so MVP should honestly say:
+          - “re-simulate transaction logic against fetched/current/seeded state”
+      - later versions can improve this via archival/indexed snapshots
+
+  6. Variant Testing
+
+  - Let the engineer tweak a few variables and re-run.
+  - Good MVP variants:
+      - higher compute unit limit
+      - different compute unit price / priority fee
+      - fresher blockhash
+      - different signer presence check
+      - different account existence / ATA presence assumptions
+  - Why this matters:
+      - judges immediately understand “it failed before, but with X change it passes/fails differently.”
+  - How to implement:
+      - build variant presets
+      - mutate transaction envelope before simulateTransaction
+      - compare:
+          - logs
+          - error code
+          - CU usage
+          - state delta
+
+  7. Root-Cause Hints
+
+  - Not full AI copilot. Just structured heuristics first.
+  - Examples:
+      - missing signer
+      - insufficient funds
+      - ATA missing
+      - wrong program owner
+      - slippage/price condition violated
+      - compute exhaustion
+      - account not initialized
+      - stale/wrong PDA assumption
+  - Why this matters:
+      - faster triage without turning into obsidian-debug.
+  - How to implement:
+      - map common error codes + log patterns
+      - pattern-match program logs
+      - create a ranked list:
+          - likely cause
+          - evidence lines
+          - suggested next replay variant
+
+  8. Shareable Incident Report
+
+  - Human-readable incident page:
+      - what happened
+      - where it failed
+      - what changed in state
+      - replay outcome
+      - likely cause
+  - Why this matters:
+      - lets one engineer hand off to another without live explanation.
+  - How to implement:
+      - generate markdown summary from bundle
+      - optional copy-to-clipboard / GitHub issue export
+
+  What Not To Build In MVP
+
+  - full local validator orchestration
+  - exact historical state reconstruction for all accounts
+  - multi-user auth
+  - monitoring platform
+  - generic AI coding copilot
+  - full explorer
+  - multi-chain support
+
+  MVP Scope
+
+  Best MVP:
+
+  - paste signature
+  - fetch and normalize tx
+  - instruction/CPI timeline
+  - balance/token diff
+  - account data diff when decodable
+  - replay bundle export
+  - 2-3 replay variants
+  - likely-cause hints
+
+  That is enough.
+
+  Stretch Scope
+
+  After MVP:
+
+  - webhook intake from monitoring systems like Tokamai
+  - GitHub/Jira incident export
+  - account snapshot store for better replay fidelity
+  - local validator seeded replay
+  - compare original tx vs fixed tx
+  - CI regression packs from saved incidents
+
+  Suggested Architecture
+
+  Backend:
+
+  - RPC adapter
+      - wraps Solana RPC calls
+  - Normalizer
+      - converts raw tx/meta to internal model
+  - Decoder
+      - resolves program labels, decodes IDLs/accounts/instructions
+  - Diff engine
+      - balances, token balances, structured account diffs
+  - Replay engine
+      - simulates original/variant transactions
+  - Heuristics engine
+      - root-cause hints
+  - Bundle exporter
+      - JSON/markdown export
+
+  Frontend:
+
+  - search/input page
+  - incident overview
+  - execution tree
+  - state diff view
+  - replay variants panel
+  - export/share panel
+
+  Storage:
+
+  - none required for MVP
+  - optional SQLite/Postgres later for saved incidents
+
+  Implementation Plan
+
+  1. Phase 1: Incident ingestion
+
+  - Build API endpoint: POST /incidents/import
+  - Input: { signature, cluster }
+  - Fetch transaction and normalize.
+  - Return overview + timeline + raw bundle.
+
+  2. Phase 2: Diff engine
+
+  - Compute:
+      - lamport deltas
+      - token deltas
+      - signer/writable list
+      - touched accounts
+  - Add structured account decode for common patterns and IDL-backed programs.
+
+  3. Phase 3: Replay
+
+  - Implement POST /incidents/:id/replay
+  - Presets:
+      - fresh_blockhash
+      - higher_compute
+      - higher_priority_fee
+  - Return replay logs + error + compared outcomes.
+
+  4. Phase 4: Root-cause hints
+
+  - Heuristic mapping layer on logs/errors.
+  - Show evidence snippets and confidence.
+
+  5. Phase 5: Export
+
+  - Incident bundle JSON
+  - Markdown summary
+  - “Open GitHub issue draft” text export
+
+  Technical Stack
+
+  Good default:
+
+  - Backend: TypeScript + Fastify or Express
+  - Solana: @solana/web3.js
+  - Frontend: React + Vite
+  - Styling: simple, technical UI
+  - Storage later: SQLite first
+
+  Why this stack:
+
+  - fast to ship
+  - easy to demo
+  - matches your current working style
+
+  Demo Script
+
+  1. Paste a failed tx signature.
+  2. Show the CPI tree and exact failing branch.
+  3. Show account/balance diffs.
+  4. Show root-cause hint: e.g. insufficient funds / missing ATA / compute exhaustion.
+  5. Replay with one variant.
+  6. Show changed outcome or clearer failure evidence.
+  7. Export incident bundle.
+
+  That demo is stronger than “AI explains tx.”
+
+  How To Differentiate From Existing Tools
+
+  - vs Seer:
+      - Seer = execution tracing debugger
+      - TxLab = incident capture + replay + diff + export workflow
+  - vs Orb:
+      - Orb = readable explorer/debugging surface
+      - TxLab = engineering incident workflow
+  - vs Tokamai:
+      - Tokamai = monitoring and alerts
+      - TxLab = post-incident reproducibility
+  - vs Txtx:
+      - Txtx = reproducible deployment/ops runbooks
+      - TxLab = reproducible incident diagnosis
+
+  Honest Risk
+
+  Main risk:
+
+  - a strong debugger or infra provider expands into replay workflows
+
+  Best mitigation:
+
+  - ship the workflow product, not just inspection UI
+  - focus on:
+      - incident bundle
+      - replay variants
+      - state diff
+      - handoff/export
+
+  Recommendation
+
+  If you build this, build it with this exact product sentence in mind:
+
+  - TxLab helps Solana teams go from failed transaction to reproducible incident bundle in minutes.
