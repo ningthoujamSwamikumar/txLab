@@ -4,7 +4,6 @@ import tailwindcss from "@tailwindcss/vite";
 import path from "path";
 
 // PORT and BASE_PATH default to sensible values for local development.
-// In Replit these are injected automatically by the artifact runner.
 const port = Number(process.env.PORT ?? 5173);
 const basePath = process.env.BASE_PATH ?? "/";
 
